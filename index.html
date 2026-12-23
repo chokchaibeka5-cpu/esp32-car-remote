@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="th"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>รีโมตรถ Bluetooth</title>
+<style>
+*{box-sizing:border-box;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent}
+body{margin:0;min-height:100vh;min-height:100dvh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;padding:16px;background:#14181d;color:#eef2f5;font-family:system-ui,sans-serif;touch-action:none}
+#st{font-size:18px;text-align:center;min-height:1.5em}
+.pad{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;width:100%;max-width:360px}
+button{border:0;border-radius:16px;background:#2b3540;color:inherit;font:600 17px system-ui,sans-serif;touch-action:none}
+button:disabled{opacity:.35}
+.pad button{aspect-ratio:1}
+.pad b{display:block;font-size:34px;line-height:1.1}
+.wide{width:100%;max-width:360px;padding:18px}
+#link{background:#1f6fd0}
+.on{background:#1f7ae0}
+#stop{background:#c62f2f}
+#auto.on{background:#1c7a44}
+</style></head><body>
+<div id="st" role="status">กดปุ่มเชื่อมต่อเพื่อเริ่ม</div>
+<button id="link" class="wide">เชื่อมต่อรถ</button>
+<div class="pad">
+<span></span><button class="ctl" data-c="F" disabled><b>&#9650;</b>เดินหน้า</button><span></span>
+<button class="ctl" data-c="L" disabled><b>&#9664;</b>ซ้าย</button><button class="ctl" id="stop" disabled><b>&#9632;</b>หยุด</button><button class="ctl" data-c="R" disabled><b>&#9654;</b>ขวา</button>
+<span></span><button class="ctl" data-c="B" disabled><b>&#9660;</b>ถอยหลัง</button><span></span>
+</div>
+<button id="auto" class="ctl wide" disabled>โหมดอัตโนมัติ</button>
+<script>
+const SERVICE='7b3e0001-6f2a-4b9c-9d2a-1234567890ab',CHARACTERISTIC='7b3e0002-6f2a-4b9c-9d2a-1234567890ab';
+const $=id=>document.getElementById(id),drive=[...document.querySelectorAll('[data-c]')];
+let device=null,chr=null,want='S',sending=false,pointer=null;
+
+function paint(){
+  drive.forEach(b=>b.classList.toggle('on',b.dataset.c===want));
+  $('auto').classList.toggle('on',want==='A');
+}
+function setConnected(ok,text){
+  document.querySelectorAll('.ctl').forEach(b=>b.disabled=!ok);
+  $('link').textContent=ok?'ตัดการเชื่อมต่อ':'เชื่อมต่อรถ';
+  $('link').disabled=false;
+  $('st').textContent=text;
+}
+// One write at a time and the newest command wins, so S is never overtaken.
+async function pump(){
+  if(sending||!chr)return;
+  sending=true;
+  try{
+    let sent=null;
+    while(chr&&sent!==want){
+      const cmd=want;
+      await chr.writeValueWithResponse(new TextEncoder().encode(cmd));
+      sent=cmd;
+    }
+  }catch(e){
+    // The car stops by itself when the link drops.
+    if(device&&device.gatt.connected)device.gatt.disconnect();else lost();
+  }finally{sending=false}
+}
+function send(cmd){want=cmd;paint();pump()}
+function lost(){
+  chr=null;pointer=null;want='S';paint();
+  setConnected(false,'ไม่ได้เชื่อมต่อ (รถหยุดเอง)');
+}
+$('link').addEventListener('click',async()=>{
+  if(chr){device.gatt.disconnect();return}
+  $('link').disabled=true;
+  $('st').textContent='กำลังเชื่อมต่อ...';
+  try{
+    const d=await navigator.bluetooth.requestDevice({filters:[{services:[SERVICE]},{name:'ESP32-Robot-Car'}],optionalServices:[SERVICE]});
+    if(d!==device){device=d;d.addEventListener('gattserverdisconnected',lost)}
+    const g=await d.gatt.connect(),s=await g.getPrimaryService(SERVICE);
+    chr=await s.getCharacteristic(CHARACTERISTIC);
+    setConnected(true,'เชื่อมต่อแล้ว กดค้างเพื่อวิ่ง');
+    send('S');
+  }catch(e){
+    if(device&&device.gatt.connected)device.gatt.disconnect();
+    chr=null;
+    setConnected(false,e.name==='NotFoundError'?'ยังไม่ได้เลือกรถ':'เชื่อมต่อไม่สำเร็จ ลองใหม่อีกครั้ง');
+  }
+});
+drive.forEach(b=>b.addEventListener('pointerdown',e=>{
+  e.preventDefault();
+  if(want==='A'){send('S');return}
+  pointer=e.pointerId;send(b.dataset.c);
+}));
+function release(e){
+  if(pointer===null||(e.pointerId!==undefined&&e.pointerId!==pointer))return;
+  pointer=null;send('S');
+}
+['pointerup','pointercancel','blur'].forEach(n=>addEventListener(n,release));
+document.addEventListener('visibilitychange',()=>{if(document.hidden&&chr){pointer=null;send('S')}});
+addEventListener('contextmenu',e=>e.preventDefault());
+$('stop').addEventListener('pointerdown',()=>{pointer=null;send('S')});
+$('auto').addEventListener('click',()=>{pointer=null;send(want==='A'?'S':'A')});
+if(!navigator.bluetooth){
+  $('link').disabled=true;
+  $('st').textContent='เบราว์เซอร์นี้ใช้ Bluetooth ไม่ได้ ให้เปิดด้วย Chrome บน Android ผ่านลิงก์ https';
+}
+</script></body></html>
