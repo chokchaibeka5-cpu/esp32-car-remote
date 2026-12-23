@@ -28,7 +28,8 @@ button:disabled{opacity:.35}
 <script>
 const SERVICE='7b3e0001-6f2a-4b9c-9d2a-1234567890ab',CHARACTERISTIC='7b3e0002-6f2a-4b9c-9d2a-1234567890ab';
 const $=id=>document.getElementById(id),drive=[...document.querySelectorAll('[data-c]')];
-let device=null,chr=null,want='S',sending=false,pointer=null;
+let device=null,chr=null,want='S',sending=false,pointer=null,connecting=false;
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 
 function paint(){
   drive.forEach(b=>b.classList.toggle('on',b.dataset.c===want));
@@ -58,24 +59,39 @@ async function pump(){
 }
 function send(cmd){want=cmd;paint();pump()}
 function lost(){
+  if(connecting)return;
   chr=null;pointer=null;want='S';paint();
   setConnected(false,'ไม่ได้เชื่อมต่อ (รถหยุดเอง)');
+}
+// Android often drops the first attempt, so try a few times before giving up.
+async function openLink(d){
+  for(let n=1;;n++){
+    $('st').textContent='กำลังเชื่อมต่อ... ครั้งที่ '+n+'/4';
+    try{
+      const g=await d.gatt.connect(),s=await g.getPrimaryService(SERVICE);
+      return await s.getCharacteristic(CHARACTERISTIC);
+    }catch(e){
+      d.gatt.disconnect();
+      if(n===4)throw e;
+      await sleep(700*n);
+    }
+  }
 }
 $('link').addEventListener('click',async()=>{
   if(chr){device.gatt.disconnect();return}
   $('link').disabled=true;
-  $('st').textContent='กำลังเชื่อมต่อ...';
+  connecting=true;
   try{
     const d=await navigator.bluetooth.requestDevice({filters:[{services:[SERVICE]},{name:'ESP32-Robot-Car'}],optionalServices:[SERVICE]});
     if(d!==device){device=d;d.addEventListener('gattserverdisconnected',lost)}
-    const g=await d.gatt.connect(),s=await g.getPrimaryService(SERVICE);
-    chr=await s.getCharacteristic(CHARACTERISTIC);
+    chr=await openLink(d);
+    connecting=false;
+    if(!d.gatt.connected){lost();return}
     setConnected(true,'เชื่อมต่อแล้ว กดค้างเพื่อวิ่ง');
     send('S');
   }catch(e){
-    if(device&&device.gatt.connected)device.gatt.disconnect();
-    chr=null;
-    setConnected(false,e.name==='NotFoundError'?'ยังไม่ได้เลือกรถ':'เชื่อมต่อไม่สำเร็จ ลองใหม่อีกครั้ง');
+    connecting=false;chr=null;
+    setConnected(false,e.name==='NotFoundError'&&!/service|characteristic/i.test(e.message)?'ยังไม่ได้เลือกรถ':'เชื่อมต่อไม่สำเร็จ: '+e.name+' - '+e.message);
   }
 });
 drive.forEach(b=>b.addEventListener('pointerdown',e=>{
